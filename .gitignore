@@ -1,0 +1,8 @@
+# macOS
+.DS_Store
+
+# Node (balance_model.js runs standalone, but in case tooling arrives later)
+node_modules/
+
+# Superseded by design_doc.md — kept on disk for reference, out of version control
+original synch blooms thoughts.txt

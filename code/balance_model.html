@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Synchronized Blooms — balance model</title>
+<style>
+  :root{--bg:#f4f1ea;--panel:#fffdf8;--ink:#2e2a24;--muted:#8a8175;--line:#ddd5c7;
+        --accent:#4a6b4a;--warn:#b5562e;--good:#3f7a3f;--dead:#e6ded0;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px;background:var(--bg);color:var(--ink);
+       font:14px/1.45 ui-sans-serif,-apple-system,"Segoe UI",system-ui,sans-serif}
+  h1{font-size:19px;margin:0 0 2px;font-weight:600}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:14px;max-width:70ch}
+  h2{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);
+     margin:0 0 9px;font-weight:600}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+         padding:13px;margin-bottom:12px}
+  /* The palette row is the widest fixed thing on the page: swatch + name + five
+     number fields + delete. The left column is sized to hold it without clipping. */
+  .cols{display:grid;grid-template-columns:520px 1fr;gap:12px;align-items:start}
+  @media(max-width:1120px){.cols{grid-template-columns:1fr}}
+  .tablewrap{overflow-x:auto}
+  #spTable{min-width:472px}
+  table{border-collapse:collapse;width:100%;font-size:12.5px}
+  th{text-align:left;font-weight:600;color:var(--muted);font-size:10px;
+     text-transform:uppercase;letter-spacing:.05em;padding:0 6px 5px 0;white-space:nowrap}
+  td{padding:3px 6px 3px 0;border-top:1px solid #f0ebe0;vertical-align:middle}
+  input[type=number],input[type=text]{font:inherit;font-size:12px;width:52px;padding:3px 5px;
+    border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink)}
+  input[type=text]{width:110px}
+  input[type=color]{width:26px;height:24px;padding:0;border:1px solid var(--line);
+    border-radius:4px;background:#fff;cursor:pointer}
+  button{font:inherit;font-size:12px;padding:4px 10px;border-radius:6px;cursor:pointer;
+    border:1px solid var(--line);background:#fff;color:var(--ink)}
+  button:hover{background:#f0ece3}
+  button.x{padding:2px 7px;color:var(--warn);border-color:#eadfd5}
+  .row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  .field{display:flex;flex-direction:column;gap:3px}
+  .field label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none}
+  .note{color:var(--muted);font-size:11.5px;margin-top:8px;line-height:1.5}
+  .verdict{font-size:13px;display:flex;gap:22px;flex-wrap:wrap;align-items:flex-end}
+  .big{font-size:26px;font-weight:600;line-height:1.1;display:block}
+  .ok{color:var(--good)} .bad{color:var(--warn)}
+  /* day strip */
+  .strip{display:flex;gap:2px;flex-wrap:wrap;margin:4px 0 2px}
+  .cellbox{width:26px;text-align:center;font-size:9px;color:var(--muted)}
+  .cellbox i{display:block;height:17px;border-radius:3px;background:var(--accent);
+             margin-bottom:2px;font-style:normal}
+  .cellbox.dead i{background:var(--dead)}
+  .cellbox.target i{outline:2px solid var(--warn);outline-offset:1px}
+  /* gantt */
+  .gantt td{border:none;padding:1px 0}
+  .gcell{width:15px;height:12px;border-right:1px solid #f2ece1;display:inline-block}
+  .g-grow{background:#dfe8dc} .g-bloom{background:var(--accent)}
+  .g-target{box-shadow:inset 0 0 0 1px var(--warn)}
+  .lbl{font-size:11px;white-space:nowrap;padding-right:8px!important}
+  .grid td.n{text-align:right;font-variant-numeric:tabular-nums}
+  .lock{color:var(--warn);font-weight:600}
+  .loose{color:var(--good)}
+  code{background:#f0ebe0;padding:1px 4px;border-radius:3px;font-size:11.5px}
+  .btnlike{font-size:12px;padding:4px 10px;border-radius:6px;border:1px solid var(--accent);
+    background:var(--accent);color:#fff;text-decoration:none;display:inline-block}
+  .btnlike:hover{background:#3d5a3d}
+  .ver{font-family:ui-monospace,monospace;font-size:12px;background:#eef2ec;
+    border:1px solid #d6e0d4;border-radius:5px;padding:2px 7px;display:inline-block}
+  .stale{color:var(--warn)}
+  #setupCode{width:100%;font-family:ui-monospace,monospace;font-size:10px;margin-top:8px}
+</style>
+</head>
+<body>
+
+<h1>Synchronized Blooms — balance model</h1>
+<div class="sub">
+  Arithmetic, not a game. Change any number and every table recalculates.
+  A day counts as <b>live</b> if it offers a decision — a planting or a move.
+  Watering is upkeep and never counts (§0.8).
+</div>
+
+<div class="cols">
+  <!-- ------------------------------------------------ controls ------- -->
+  <div>
+    <div class="panel">
+      <h2>Palette</h2>
+      <div class="tablewrap"><table id="spTable"></table></div>
+      <div style="margin-top:9px"><button id="addSp">+ add species</button></div>
+      <div class="note">
+        <b>sprout</b> days in the pot before it can be moved ·
+        <b>bloom</b> days from sprouting to flowering ·
+        <b>lasts</b> days in bloom ·
+        <b>water</b> days between waterings ·
+        <b>×</b> how many the pattern calls for
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Challenge</h2>
+      <div class="row">
+        <div class="field"><label>Display locations</label><input type="number" id="plotSize" min="1" max="60" value="6"></div>
+        <div class="field"><label>Nursery pots</label><input type="number" id="pots" min="1" max="24" value="1"></div>
+        <div class="field"><label>Target day</label><input type="number" id="target" min="2" max="60" value="9"></div>
+        <div class="field"><label>Fertilizer charges</label><input type="number" id="fertCharges" min="0" max="24" value="2"></div>
+      </div>
+      <div id="plotPreview"></div>
+      <div class="note" id="patSummary"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Growth rates — progress per day</h2>
+      <div class="row">
+        <div class="field"><label>Nursery / display</label><input type="number" id="rNorm" step="0.5" value="1"></div>
+        <div class="field"><label>Hothouse</label><input type="number" id="rHot" step="0.5" value="2"></div>
+        <div class="field"><label>Cold house</label><input type="number" id="rCold" step="0.5" value="0.5"></div>
+        <div class="field"><label>Fertilizer +</label><input type="number" id="rFert" step="0.5" value="1"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Save setup</h2>
+      <div class="row">
+        <div class="field"><label>Hothouse slots</label><input type="number" id="hotSlots" min="0" max="12" value="0"></div>
+        <div class="field"><label>Cold house slots</label><input type="number" id="coldSlots" min="0" max="12" value="0"></div>
+        <div class="field"><label>Spare seeds each</label><input type="number" id="spareSeeds" min="0" max="20" value="1"></div>
+      </div>
+      <div class="note">These three are carried through to the prototype and do not affect the tables.
+        Hothouse and cold house are still outside the planner: it grows every plant at the nursery rate,
+        spending fertilizer but never moving a plant somewhere faster or slower.</div>
+      <div class="row" style="margin-top:11px">
+        <button id="btnSave">Save setup</button>
+        <a id="btnPlay" class="btnlike" href="#" target="_blank" rel="noopener"
+           style="display:none">Open in prototype ↗</a>
+      </div>
+      <div id="saveInfo"></div>
+    </div>
+  </div>
+
+  <!-- ------------------------------------------------- results ------- -->
+  <div>
+    <div class="panel" id="verdictPanel">
+      <h2>This challenge</h2>
+      <div class="verdict" id="verdict"></div>
+      <div id="stripWrap" style="margin-top:14px"></div>
+      <div class="note" id="stripNote"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Most efficient plan — what a player would do</h2>
+      <div id="gantt"></div>
+    </div>
+
+    <div class="panel">
+      <h2>1 · Species — cost and forgiveness</h2>
+      <div id="t1"></div>
+    </div>
+
+    <div class="panel">
+      <h2>2 · Pots → earliest possible target day</h2>
+      <div id="t2"></div>
+    </div>
+
+    <div class="panel">
+      <h2>3 · Solution space — lock or sandbox</h2>
+      <div id="t3"></div>
+    </div>
+
+    <div class="panel">
+      <h2>4 · Dead tail — empty days at the end</h2>
+      <div id="t4"></div>
+    </div>
+
+    <div class="panel">
+      <h2>5 · Timing control — how far a bloom can be shifted</h2>
+      <div id="t5"></div>
+    </div>
+
+    <div class="panel">
+      <h2>6 · Watering load</h2>
+      <div id="t6"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* =================================================================== model */
+
+/* Defaults are setup 79e5. Saving without touching anything reproduces that
+   fingerprint, so the two files and the saved setup all describe one design. */
+let PALETTE = [
+  { key:"A", name:"Ember Pink",  colour:"#c8546f", sprout:1, bloom:3, duration:4, waterEvery:2, count:2 },
+  { key:"B", name:"Gold Vesper", colour:"#d9a323", sprout:1, bloom:4, duration:3, waterEvery:2, count:2 },
+  { key:"C", name:"Slow Violet", colour:"#7a5ea8", sprout:1, bloom:6, duration:7, waterEvery:2, count:2 }
+];
+let RATES = { norm:1, hot:2, cold:0.5, fert:1 };
+let FERT_CHARGES = 0;      // budget the planner may spend across the whole challenge
+
+/* Grow one plant with `k` fertilised days, applied on the first k days after
+   planting — the earliest use, which is optimal for both reaching bloom sooner
+   and freeing the pot sooner. Progress carries over between the sprout and bloom
+   stages, so this is NOT ceil(sprout/r)+ceil(bloom/r).
+
+   Returns the lead (days from planting to the first day in bloom) and potDays
+   (days the seed occupies a nursery pot before it can be moved). Fertilizer
+   shortens BOTH — which is why it buys nursery throughput as well as timing. */
+const _growMemo = new Map();
+function grow(sp, k, rate){
+  rate = rate || RATES.norm;
+  if(rate<=0) return {lead:Infinity, potDays:Infinity};
+  k = k || 0;
+  const key = sp.sprout+"/"+sp.bloom+"/"+k+"/"+rate+"/"+RATES.fert;
+  const hit = _growMemo.get(key); if(hit) return hit;
+  let g=0, d=0, stage="seed", potd=null;
+  while(stage!=="blooming" && d<800){
+    g += rate + (d<k ? RATES.fert : 0); d++;
+    if(stage==="seed" && g>=sp.sprout){ g-=sp.sprout; stage="sprouted"; potd=d; }
+    if(stage==="sprouted" && g>=sp.bloom) stage="blooming";
+  }
+  const r={lead:d, potDays:potd||d};
+  if(_growMemo.size<8000) _growMemo.set(key,r);
+  return r;
+}
+function daysToBloom(sp, rate){ return grow(sp,0,rate).lead; }
+function potDays(sp, rate){ return grow(sp,0,rate).potDays; }
+
+// Charges beyond this point stop shortening the lead, so the planner never
+// wastes budget considering them.
+function maxUsefulFert(sp){
+  let k=0;
+  while(k<10 && grow(sp,k+1).lead < grow(sp,k).lead) k++;
+  return k;
+}
+// Planting days from which this plant is in bloom ON day T, given k charges.
+function plantWindow(sp,T,k){ const lead=grow(sp,k||0).lead;
+  return [T-(lead+sp.duration-1), T-lead]; }
+
+/* Enumerate valid planting plans.
+   Specimens of the SAME species are interchangeable, so we enumerate
+   non-decreasing day sequences within each species. Without this, swapping two
+   Violets between their planting days counts as two different plans and every
+   solution count is inflated by the product of the species factorials. */
+// `budget` caps the search nodes. Proving a large pattern INFEASIBLE means
+// exhausting the whole space, which is exponential — without this the page hangs.
+/* A plan now assigns each specimen BOTH a planting day and a number of
+   fertilizer charges, drawn from a budget shared across the whole challenge.
+   Charges widen a plant's window on the late side (plant later, catch up) and
+   can shrink its pot cost, so they interact with the pot constraint too. */
+function enumerate(T, pots, palette, cap, budget, fertBudget){
+  budget = budget || 300000;
+  const fert = fertBudget===undefined ? FERT_CHARGES : fertBudget;
+  const groups = palette.filter(s=>s.count>0)
+    .map(s=>({ sp:s, n:s.count, maxK:Math.min(maxUsefulFert(s), fert) }));
+  const load={}, cur=[], out=[]; let truncated=false, nodes=0;
+  (function bt(gi, idx, minKey, fleft){
+    if(truncated) return;
+    if(nodes++ > budget){ truncated=true; return; }
+    if(gi===groups.length){ out.push(cur.slice()); if(out.length>=cap) truncated=true; return; }
+    const g=groups[gi];
+    if(idx===g.n){ bt(gi+1,0,-1,fleft); return; }
+    for(let k=0; k<=Math.min(g.maxK,fleft); k++){
+      const gk=grow(g.sp,k), w=[T-(gk.lead+g.sp.duration-1), T-gk.lead];
+      if(w[1] < 1) continue;
+      for(let d=Math.max(1,w[0]); d<=w[1]; d++){
+        // Identical specimens are interchangeable, so enumerate only
+        // non-decreasing (day, charges) pairs within a species.
+        const key = d*100 + k;
+        if(key < minKey) continue;   // non-decreasing, equal allowed: two of a
+                                     // species may share a day if pots permit
+        let ok=true;
+        for(let x=d;x<d+gk.potDays;x++) if((load[x]||0)>=pots){ ok=false; break; }
+        if(!ok) continue;
+        for(let x=d;x<d+gk.potDays;x++) load[x]=(load[x]||0)+1;
+        cur.push({sp:g.sp, day:d, fert:k});
+        bt(gi, idx+1, key, fleft-k);
+        cur.pop();
+        for(let x=d;x<d+gk.potDays;x++) load[x]--;
+        if(truncated) return;
+      }
+    }
+  })(0,0,-1,fert);
+  return {plans:out, truncated};
+}
+/* Past this many plans the exact number stops being informative — anything this
+   loose is "room for style" regardless of whether it is 10k or 400k — so the
+   search stops and the UI reports ">10,000". */
+const PLAN_CAP = 10000;
+function planLabel(n, truncated){
+  return truncated ? ">"+PLAN_CAP.toLocaleString() : n.toLocaleString();
+}
+function countPlans(T,pots,palette,cap){ const r=enumerate(T,pots,palette,cap||PLAN_CAP);
+  return {n:r.plans.length, truncated:r.truncated}; }
+
+/* Greedy earliest-deadline-first scheduler. Exact enumeration is exponential and
+   only needed to COUNT the solution space; for feasibility — and for large plots
+   where enumeration is hopeless — this finds a valid plan in linear time. */
+function greedyPlan(T,pots,palette,fertBudget){
+  let fleft = fertBudget===undefined ? FERT_CHARGES : fertBudget;
+  const items=[];
+  palette.filter(s=>s.count>0).forEach(s=>{
+    for(let i=0;i<s.count;i++) items.push({sp:s, dl:plantWindow(s,T,0)[1]});
+  });
+  items.sort((a,b)=>a.dl-b.dl);
+  const load={}, plan=[];
+  for(const it of items){
+    let placed=false;
+    // Spend charges only when the plant cannot otherwise be placed, so the
+    // budget is preserved for the specimens that actually need it.
+    for(let k=0; k<=Math.min(maxUsefulFert(it.sp),fleft) && !placed; k++){
+      const gk=grow(it.sp,k), w=[T-(gk.lead+it.sp.duration-1), T-gk.lead];
+      for(let d=Math.max(1,w[0]); d<=w[1] && !placed; d++){
+        let ok=true;
+        for(let x=d;x<d+gk.potDays;x++) if((load[x]||0)>=pots){ ok=false; break; }
+        if(!ok) continue;
+        for(let x=d;x<d+gk.potDays;x++) load[x]=(load[x]||0)+1;
+        plan.push({sp:it.sp,day:d,fert:k}); fleft-=k; placed=true;
+      }
+    }
+    if(!placed) return null;
+  }
+  return plan;
+}
+function feasible(T,pots,palette){
+  if(greedyPlan(T,pots,palette)) return true;
+  // Greedy is not complete, so try a bounded exact search — but only for small
+  // patterns, where exhausting the space is actually affordable.
+  const slots=palette.reduce((a,s)=>a+s.count,0);
+  if(slots>exactLimit()) return false;
+  return enumerate(T,pots,palette,1,60000).plans.length>0;
+}
+function minTarget(pots,palette,maxT){ maxT=maxT||60;
+  for(let T=1;T<=maxT;T++) if(feasible(T,pots,palette)) return T;
+  return null; }
+// Greedy-only: used for the ceiling scan, which calls it hundreds of times.
+function minTargetFast(pots,palette,maxT){ maxT=maxT||60;
+  for(let T=1;T<=maxT;T++) if(greedyPlan(T,pots,palette)) return T;
+  return null; }
+
+// A day is live if it carries a decision: a planting, a move, or a fertilizing.
+// Fertilizer is applied on the first k days after planting (§0.7, once per day).
+function shapeOf(plan,T){
+  const plant=new Set(plan.map(p=>p.day));
+  const move =new Set(plan.map(p=>p.day+grow(p.sp,p.fert||0).potDays));
+  const feed =new Set();
+  for(const p of plan) for(let i=0;i<(p.fert||0);i++) feed.add(p.day+i);
+  const s=[]; for(let d=1;d<=T;d++) s.push(plant.has(d)||move.has(d)||feed.has(d));
+  return s;
+}
+function deadTail(shape){ let t=0;
+  for(let i=shape.length-2;i>=0&&!shape[i];i--) t++; return t; }
+// Exact search picks the plan with the fewest dead days. Beyond this many slots
+// the space is too large, so we fall back to a single greedy plan and say so.
+// Each fertilizer charge multiplies the branching, so the limit tightens as the
+// budget grows.
+function exactLimit(){ return FERT_CHARGES>=6 ? 8 : FERT_CHARGES>=3 ? 10 : FERT_CHARGES>0 ? 12 : 14; }
+/* Two different plans matter, so both are computed from one enumeration:
+
+   · PLAYER  — what someone actually playing would do: spend the least
+     fertilizer, then finish staging soonest. A scarce resource is worth keeping.
+   · MIN-DEAD — the fewest dead days the challenge can be played in. This is a
+     DESIGN metric, not a player goal; it answers "can this challenge be made to
+     have something to do every day", which a player has no reason to care about.
+
+   They can differ: a plan may burn a charge purely to keep a day live. Showing
+   the min-dead plan as "best" made the model look like it was recommending that. */
+function scorePlan(p,T){
+  const sh=shapeOf(p,T);
+  return { plan:p, shape:sh,
+    dead: sh.slice(0,-1).filter(x=>!x).length,
+    tail: deadTail(sh),
+    charges: p.reduce((a,q)=>a+(q.fert||0),0),
+    lastDay: Math.max(...p.map(q=>q.day)),
+    sumDay: p.reduce((a,q)=>a+q.day,0) };
+}
+const cmpPlayer  = (a,b)=> a.charges-b.charges || a.lastDay-b.lastDay || a.dead-b.dead || a.sumDay-b.sumDay;
+const cmpMinDead = (a,b)=> a.dead-b.dead || a.charges-b.charges || a.lastDay-b.lastDay;
+
+function bestPlan(T,pots,palette,cap){
+  const slots=palette.reduce((a,s)=>a+s.count,0);
+  if(slots>exactLimit()){
+    const p=greedyPlan(T,pots,palette);
+    if(!p) return null;
+    const s=scorePlan(p,T);
+    return {player:s, minDead:s, count:null, truncated:false, approx:true};
+  }
+  const {plans,truncated}=enumerate(T,pots,palette,cap||PLAN_CAP);
+  let player=null, minDead=null;
+  for(const p of plans){
+    const s=scorePlan(p,T);
+    if(!player  || cmpPlayer(s,player)  <0) player=s;
+    if(!minDead || cmpMinDead(s,minDead)<0) minDead=s;
+  }
+  if(!player){   // enumeration hit its budget but a plan may still exist
+    const p=greedyPlan(T,pots,palette);
+    if(!p) return null;
+    const s=scorePlan(p,T);
+    return {player:s, minDead:s, count:null, truncated:true, approx:true};
+  }
+  return {player, minDead, count:plans.length, truncated, approx:false};
+}
+
+/* ======================================================= setup codec v1 ===
+   DUPLICATED VERBATIM in prototype_core_loop.html — keep the two copies
+   identical. A saved setup is:
+     { f:formatVersion, v:saveNumber, id:fingerprint, at:date, c:{...content} }
+   The fingerprint is computed over `c` only, so re-saving unchanged settings
+   produces the same id with a higher save number.                          */
+const SETUP_FORMAT = 1;
+function setupEncode(o){
+  const bytes = new TextEncoder().encode(JSON.stringify(o));
+  let s = ""; for(const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+function setupDecode(str){
+  let s = String(str).replace(/-/g,"+").replace(/_/g,"/");
+  while(s.length % 4) s += "=";
+  const bin = atob(s), bytes = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+function setupFingerprint(content){
+  const s = JSON.stringify(content);
+  let h = 2166136261>>>0;
+  for(let i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h,16777619)>>>0; }
+  return h.toString(16).padStart(8,"0").slice(0,4);
+}
+
+/* ==================================================================== ui  */
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const NUM=["sprout","bloom","duration","waterEvery","count"];
+
+function renderSpecies(){
+  let h=`<tr><th></th><th>species</th><th>sprout</th><th>bloom</th><th>lasts</th><th>water</th><th>×</th><th></th></tr>`;
+  PALETTE.forEach((s,i)=>{
+    h+=`<tr>
+      <td><input type="color" data-i="${i}" data-f="colour" value="${s.colour}"></td>
+      <td><input type="text" data-i="${i}" data-f="name" value="${esc(s.name)}"></td>`;
+    NUM.forEach(f=>{ h+=`<td><input type="number" min="${f==="count"?0:1}" data-i="${i}" data-f="${f}" value="${s[f]}"></td>`; });
+    h+=`<td><button class="x" data-del="${i}">×</button></td></tr>`;
+  });
+  $("spTable").innerHTML=h;
+  $("spTable").querySelectorAll("input").forEach(inp=>{
+    inp.oninput=()=>{
+      const s=PALETTE[+inp.dataset.i], f=inp.dataset.f;
+      s[f] = (f==="name"||f==="colour") ? inp.value : Math.max(f==="count"?0:1, +inp.value||0);
+      recalc();
+    };
+  });
+  $("spTable").querySelectorAll("[data-del]").forEach(b=>{
+    b.onclick=()=>{ if(PALETTE.length>1){ PALETTE.splice(+b.dataset.del,1); renderSpecies(); recalc(); } };
+  });
+}
+
+function tbl(head, rows, cls){
+  return `<table class="${cls||""}"><tr>${head.map(h=>`<th>${h}</th>`).join("")}</tr>`+
+    // Test the text, not the markup, so a value wrapped in a colour span still
+    // right-aligns with the plain numbers in its column.
+    rows.map(r=>`<tr>${r.map(c=>`<td class="${/^[\d,.\-—+%dk>]+$/.test(String(c).replace(/<[^>]*>/g,"").trim())?"n":""}">${c}</td>`).join("")}</tr>`).join("")+`</table>`;
+}
+const chip=s=>`<span class="dot" style="background:${s.colour}"></span> ${esc(s.name)}`;
+
+function recalc(){
+  RATES={norm:+$("rNorm").value||1, hot:+$("rHot").value||1,
+         cold:+$("rCold").value||0.5, fert:+$("rFert").value||0};
+  FERT_CHARGES=Math.max(0,+$("fertCharges").value||0);
+  _growMemo.clear();
+  const pots=Math.max(1,+$("pots").value||1);
+  const T=Math.max(2,+$("target").value||2);
+  const active=PALETTE.filter(s=>s.count>0);
+  const slots=active.reduce((a,s)=>a+s.count,0);
+  const potdays=active.reduce((a,s)=>a+s.count*potDays(s),0);
+
+  if($("plotSize")!==document.activeElement) $("plotSize").value=slots;
+
+  $("plotPreview").innerHTML = slots ? `<div class="strip" style="margin:9px 0 4px">`+
+    PALETTE.flatMap(s=>Array.from({length:s.count},()=>
+      `<div class="cellbox"><i style="background:${s.colour}"></i></div>`)).join("")+`</div>` : "";
+
+  $("patSummary").innerHTML=
+    `<b>${slots}</b> display location${slots===1?"":"s"} · costs <b>${potdays}</b> pot-days ·
+     one pot supplies 1 pot-day per day. Changing this field spreads the locations evenly
+     across the palette; set the per-species <b>×</b> above to control the mix directly.`+
+     (slots>exactLimit()?`<br>Above ${exactLimit()} locations the exact solution count is not
+      computable in a browser: plan counts show “—” and the best plan falls back to a good-enough
+      schedule rather than the provably tidiest one. Everything else stays exact.`:"");
+
+  /* ---- verdict + day strip ---- */
+  const best = slots ? bestPlan(T,pots,PALETTE,PLAN_CAP) : null;
+  const mt = slots ? minTarget(pots,PALETTE) : null;
+  if(!slots){
+    $("verdict").innerHTML=`<div class="bad">No species in the pattern — set at least one <b>×</b> above 0.</div>`;
+    $("stripWrap").innerHTML=""; $("stripNote").textContent="";
+  } else if(!best){
+   
+    $("verdict").innerHTML=
+      `<div><span class="big bad">Unsolvable</span>on day ${T} with ${pots} pot${pots===1?"":"s"}</div>`+
+      (mt?`<div><span class="big">d${mt}</span>earliest day that works</div>`:
+          `<div class="bad">No target day works — a species' bloom is too short, or the pattern needs more pots than days.</div>`);
+    $("stripWrap").innerHTML=""; $("stripNote").textContent="";
+  } else {
+    const P=best.player, M=best.minDead;
+    const liveDays=P.shape.filter(Boolean).length;
+    const planCount = best.count===null ? "—" : planLabel(best.count,best.truncated);
+    $("verdict").innerHTML=
+      `<div><span class="big ok">${planCount}</span>valid plans</div>`+
+      `<div><span class="big">d${mt}</span>earliest possible</div>`+
+      `<div><span class="big ${M.tail?"bad":"ok"}">${M.tail}</span>dead days, best case</div>`+
+      `<div><span class="big">${liveDays}/${T}</span>live days, played efficiently</div>`;
+    $("stripWrap").innerHTML=`<div class="strip">`+
+      P.shape.map((live,i)=>{
+        const d=i+1, isT=d===T;
+        return `<div class="cellbox ${live?"":"dead"} ${isT?"target":""}"><i></i>${d}</div>`;
+      }).join("")+`</div>`;
+    $("stripNote").innerHTML=
+      `Dark = a day with a planting, a move or a fertilizing. Pale = nothing to decide, water and end
+       the day. Outlined = the target day. This strip follows the efficient plan below.
+       <b>The tail is set by your fastest flower</b>
+       (${(()=>{const f=active.reduce((a,s)=>Math.min(a,daysToBloom(s,RATES.norm)),1e9);return f+"d seed→bloom";})()}),
+       because the last useful planting is target − seed→bloom and its move lands a day later.`+
+      (M.dead < P.dead
+        ? `<br><b>Best case is ${M.dead} dead day${M.dead===1?"":"s"} rather than ${P.dead}</b>, but only by
+           spending ${M.charges} charge${M.charges===1?"":"s"} instead of ${P.charges} — a design possibility,
+           not something a player has a reason to do.`
+        : "");
+  }
+
+  /* ---- 1 species ---- */
+  $("t1").innerHTML = tbl(
+    ["species","seed→bloom","with 1 charge","pot-days","pot-days w/ 1","bloom lasts","slack","in pattern"],
+    PALETTE.map(s=>{
+      const g0=grow(s,0), g1=grow(s,1);
+      return [chip(s), g0.lead+"d",
+        `${g1.lead}d${g1.lead<g0.lead?"":" <span class='meta'>(no gain)</span>"}`,
+        g0.potDays, g1.potDays, s.duration+"d",
+        `<b class="${s.duration-1<=0?"bad":s.duration-1<=2?"":"ok"}">${s.duration-1}</b>`, s.count];
+    }))
+    + `<div class="note">Pot-days are the real nursery cost — a 2-day sprouter blocks the pipeline
+       twice as long as a 1-day sprouter no matter how fast it blooms. A single fertilizer charge can
+       cut both the lead and the pot cost, which is why fertilizer buys nursery throughput and not just
+       timing. Slack is <code>bloom duration − 1</code>: with 0, a single missed watering loses the
+       slot outright.</div>`;
+
+  /* ---- 2 pots -> min target ---- */
+  const rows2=[]; let floor=null;
+  for(let p=1;p<=6;p++){
+    const m=minTarget(p,PALETTE);
+    if(m!==null && floor===null) floor=m;
+    if(m!==null) floor=Math.min(floor,m);
+    const c=(m && slots<=exactLimit())?countPlans(m,p,PALETTE,PLAN_CAP):null;
+    rows2.push([p, m?`d${m}`:"—", c?planLabel(c.n,c.truncated):"—"]);
+  }
+  const slowest = active.length?Math.max(...active.map(s=>daysToBloom(s,RATES.norm))):0;
+
+  // Every planting window is measured backwards from the target day, so they all
+  // slide together as T moves. Their union therefore has a FIXED span, and
+  // pots x span is a hard pot-day budget no challenge length can increase.
+  let ceilNote="";
+  if(active.length){
+    const span = Math.max(...active.map(s=>daysToBloom(s,RATES.norm)+s.duration-1))
+               - Math.min(...active.map(s=>daysToBloom(s,RATES.norm))) + 1;
+    const budget = span*pots;
+    let maxN=0, misses=0;
+    for(let n=1;n<=48 && misses<3;n++){
+      const P=PALETTE.map(s=>({...s})); distribute(P,n);
+      if(minTargetFast(pots,P,40)!==null){ maxN=n; misses=0; } else misses++;
+    }
+    ceilNote=`<div class="note"><b>Ceiling: ${maxN} location${maxN===1?"":"s"} with ${pots} pot${pots===1?"":"s"}
+      and ${FERT_CHARGES} fertilizer charge${FERT_CHARGES===1?"":"s"}</b> — and no challenge length can raise it.
+      Every planting window is measured backwards from the target day, so they all slide together as
+      the target moves. With no fertilizer their union spans a fixed <b>${span} days</b>, a hard budget of
+      ${span}×${pots} = <b>${budget} pot-days</b>. Adding days does not add capacity.
+      Plot size grows by buying pots, widening bloom durations, spreading the palette's speeds further
+      apart, or spending fertilizer — never by extending the challenge.</div>`;
+  }
+  $("t2").innerHTML=tbl(["pots","earliest target day","plans at that day"],rows2)
+    +`<div class="note">Pots stop helping at <b>d${slowest+1}</b> — a floor set by your slowest flower
+      (${slowest}d seed→bloom). No amount of nursery space makes a plant arrive sooner than its own
+      schedule; past that floor the only lever is the hothouse.</div>`+ceilNote;
+
+  /* ---- 3 solution space ---- */
+  const base=minTarget(1,PALETTE)||minTarget(2,PALETTE)||T;
+  const days=[]; for(let i=0;i<7;i++) days.push(Math.max(2,(mt||base))+i-1);
+  const rows3=[];
+  for(let p=1;p<=3;p++){
+    rows3.push([p].concat(days.map(d=>{
+      if(slots>exactLimit()) return "—";
+      const c=countPlans(d,p,PALETTE,PLAN_CAP);
+      if(c.n===0) return "—";
+      const v=planLabel(c.n,c.truncated);
+      return c.n<=8?`<span class="lock">${v}</span>`:(c.n>500?`<span class="loose">${v}</span>`:v);
+    })));
+  }
+  $("t3").innerHTML=tbl(["pots"].concat(days.map(d=>"d"+d)),rows3,"grid")
+    +`<div class="note"><b class="lock">Few plans</b> = one right answer, a logistics lock.
+      <b class="loose">Many</b> = room for style. Difficulty is really <i>how close the target day sits
+      to the earliest possible one</i> — not how many locations the plot has. This dial adds no plants,
+      so it does not worsen the watering load.</div>`;
+
+  /* ---- 4 dead tail vs fastest species ---- */
+  const rows4=[];
+  for(let extra=0; extra<=3; extra++){
+    const pal=PALETTE.map(s=>({...s}));
+    const idx=pal.reduce((bi,s,i,arr)=>daysToBloom(s,RATES.norm)<daysToBloom(arr[bi],RATES.norm)?i:bi,0);
+    pal[idx]=({...pal[idx], bloom:Math.max(1,pal[idx].bloom+extra-1)});
+    const f=Math.min(...pal.filter(s=>s.count>0).map(s=>daysToBloom(s,RATES.norm)));
+    const b=bestPlan(T,pots,pal,PLAN_CAP);
+    rows4.push([`${f}d`, b?b.minDead.tail:"—", Math.max(0,f-2),
+      b?`<span style="letter-spacing:1px">${b.minDead.shape.map(x=>x?"█":"·").join("")}</span>`:"unsolvable"]);
+  }
+  $("t4").innerHTML=tbl(["fastest flower","measured tail","predicted (fastest − 2)","shape at current settings"],rows4)
+    +`<div class="note">The prediction is a <b>lower bound</b> — it assumes the player plants as late as
+      possible. More pots let a plan finish its plantings early, which <i>lengthens</i> the tail.
+      A wider pipeline buys fewer live days, not more.</div>`;
+
+  /* ---- 5 timing control ---- */
+  const rows5=PALETTE.map(s=>{
+    const cold=daysToBloom(s,RATES.cold), norm=daysToBloom(s,RATES.norm),
+          hot=daysToBloom(s,RATES.hot), both=daysToBloom(s,RATES.hot+RATES.fert);
+    const swing=cold-both;
+    return [chip(s), cold+"d", norm+"d", hot+"d", both+"d",
+      `<b class="${swing>norm?"bad":""}">${swing} days</b>`];
+  });
+  $("t5").innerHTML=tbl(["species","cold house","normal","hothouse","hot + fertilizer","swing"],rows5)
+    +`<div class="note">Where the swing exceeds the plant's own seed→bloom time, the levers move a bloom
+      further than the plant naturally lives — and fully stacked, every species converges on the same
+      few days, erasing the palette. <b>Nothing in the arithmetic limits this</b>, so fertilizer charges
+      and hot/cold slot counts are load-bearing balance numbers, not conveniences.</div>`;
+
+  /* ---- 6 watering load ---- */
+  const rows6=[];
+  if(best){
+    for(const mult of [1,2,4,8]){
+      const pal=PALETTE.map(s=>({...s,count:s.count*mult}));
+      const p2=pots*mult, m2=minTarget(p2,pal);
+      if(!m2){ rows6.push([`×${mult}`,slots*mult,"—","—","—","—"]); continue; }
+      const TT=Math.max(T,m2);
+      // minTarget accepts a plan from EITHER scheduler, so ask the greedy one
+      // first here too. The exact enumerator abandons large patterns at its node
+      // budget, which previously left this undefined and threw.
+      const bp=greedyPlan(TT,p2,pal) || enumerate(TT,p2,pal,1).plans[0];
+      if(!bp){ rows6.push([`×${mult}`,slots*mult,`d${TT}`,"—","—","—"]); continue; }
+      let waterings=0;
+      for(const p of bp) for(let d=p.day; d<=TT; d+=p.sp.waterEvery) waterings++;
+      // A planting and a move each, plus one action per fertilizer charge.
+      const decisions=bp.length*2 + bp.reduce((a,p)=>a+(p.fert||0),0);
+      rows6.push([`×${mult}`, slots*mult, `d${TT}`, waterings, decisions,
+        `<b>${Math.round(100*waterings/(waterings+decisions))}%</b>`]);
+    }
+  }
+  $("t6").innerHTML=tbl(["pattern","plants","target","waterings","decisions","watering share"],rows6)
+    +`<div class="note">Counted from a real plan: each plant watered on its planting day and every
+      <i>water</i> days after. Watering share stays roughly flat as the garden grows — it does not get
+      worse at scale, it is <b>already dominant at six plants</b>. Scaling is not the problem; the ratio is.
+      This is a floor, too: a player who waters defensively does more.</div>`;
+
+  /* ---- gantt ---- */
+  if(best){
+    // Each bar must be drawn at the speed its OWN charges give it, not the
+    // unfertilised speed — otherwise a fertilised plant appears to miss the target.
+    const last=Math.max(T+3, ...best.player.plan.map(p=>p.day+grow(p.sp,p.fert||0).lead+p.sp.duration));
+    let h=`<table class="gantt"><tr><td></td><td>`;
+    for(let d=1;d<=last;d++) h+=`<span class="gcell" style="text-align:center;font-size:8px;color:var(--muted)">${d%2?d:""}</span>`;
+    h+=`</td></tr>`;
+    best.player.plan.slice().sort((a,b)=>a.day-b.day).forEach(p=>{
+      const lead=grow(p.sp,p.fert||0).lead;
+      const bf=p.day+lead, bt2=bf+p.sp.duration-1;
+      h+=`<tr><td class="lbl">${chip(p.sp)} <span style="color:var(--muted)">plant d${p.day}`+
+         `${p.fert?` · ${p.fert} charge${p.fert>1?"s":""}`:""}</span></td><td>`;
+      for(let d=1;d<=last;d++){
+        let cls="gcell";
+        if(d>=bf&&d<=bt2) cls+=" g-bloom";
+        else if(d>=p.day&&d<bf) cls+=" g-grow";
+        if(d===T) cls+=" g-target";
+        h+=`<span class="${cls}"></span>`;
+      }
+      h+=`</td></tr>`;
+    });
+    $("gantt").innerHTML=h+`</table><div class="note">Light = growing, dark = in bloom,
+      outlined column = the target day. Every dark bar must cover the target column.
+      The wider a flower's bloom, the more freedom its planting day has.
+      Bars are drawn at each plant's own speed, so a fertilised one grows faster than its species
+      normally would.<br>
+      Chosen the way a player would: the <b>fewest fertilizer charges</b>, then finishing the
+      planting <b>soonest</b>. It will not spend a scarce charge to avoid a quiet day —
+      that is a designer's concern, and it is reported separately above.
+      Uses <b>${best.player.charges}</b> of ${FERT_CHARGES} charge${FERT_CHARGES===1?"":"s"},
+      last planting on d${best.player.lastDay}.</div>`;
+  } else $("gantt").innerHTML=`<div class="note">No valid plan at these settings.</div>`;
+
+  refreshSaveState();
+}
+
+/* ---- saving ---- */
+let saved=null, savedCode="";
+
+// Species keys are reassigned A,B,C… at save time so a setup is always
+// self-consistent even after species have been added and deleted.
+function currentContent(){
+  return {
+    species: PALETTE.map((s,i)=>({ key:String.fromCharCode(65+i), name:s.name, colour:s.colour,
+      sprout:s.sprout, bloom:s.bloom, duration:s.duration, waterEvery:s.waterEvery, count:s.count })),
+    rates: { norm:RATES.norm, hot:RATES.hot, cold:RATES.cold, fert:RATES.fert },
+    pots: Math.max(1,+$("pots").value||1),
+    targetDay: Math.max(2,+$("target").value||2),
+    hotSlots: Math.max(0,+$("hotSlots").value||0),
+    coldSlots: Math.max(0,+$("coldSlots").value||0),
+    fertilizer: Math.max(0,+$("fertCharges").value||0),
+    spare: Math.max(0,+$("spareSeeds").value||0)
+  };
+}
+function applySetup(c){
+  if(!c||!c.species) return;
+  PALETTE=c.species.map(s=>({...s}));
+  RATES={...c.rates};
+  $("pots").value=c.pots; $("target").value=c.targetDay;
+  $("rNorm").value=c.rates.norm; $("rHot").value=c.rates.hot;
+  $("rCold").value=c.rates.cold; $("rFert").value=c.rates.fert;
+  $("hotSlots").value=c.hotSlots; $("coldSlots").value=c.coldSlots;
+  $("fertCharges").value=c.fertilizer; $("spareSeeds").value=c.spare;
+}
+function doSave(){
+  const c=currentContent(), id=setupFingerprint(c);
+  let n;
+  try{
+    n=(parseInt(localStorage.getItem("sb.saveNo")||"0",10)||0)+1;
+    localStorage.setItem("sb.saveNo",String(n));
+  }catch(e){ n=saved?saved.v+1:1; }
+  saved={ f:SETUP_FORMAT, v:n, id, at:new Date().toISOString().slice(0,10), c };
+  savedCode=setupEncode(saved);
+  try{ localStorage.setItem("sb.setup",JSON.stringify(saved)); }catch(e){}
+  const a=$("btnPlay");
+  a.style.display="inline-block";
+  a.href="prototype_core_loop.html#"+savedCode;
+  refreshSaveState();
+}
+function refreshSaveState(){
+  const el=$("saveInfo");
+  if(!saved){ el.innerHTML=`<div class="note">Not saved yet.</div>`; return; }
+  const nowId=setupFingerprint(currentContent());
+  el.innerHTML=
+    `<div style="margin-top:11px"><span class="ver">v${saved.v} · ${saved.id}</span>`+
+    `<span class="note" style="margin-left:9px;display:inline">saved ${saved.at}</span></div>`+
+    (nowId!==saved.id
+      ? `<div class="note stale">Edited since saving — current settings fingerprint ${nowId}. Save again to update the prototype.</div>`
+      : "")+
+    `<input type="text" id="setupCode" readonly value="${savedCode}" onclick="this.select()">`+
+    `<div class="note">Setup code. The prototype reads it from the link above; you can also paste it
+      after a <code>#</code> in the prototype's address bar.</div>`;
+}
+$("btnSave").onclick=doSave;
+["hotSlots","coldSlots","spareSeeds"].forEach(id=>$(id).oninput=refreshSaveState);
+
+/* ---- wiring ---- */
+
+// The palette's × counts are the single source of truth; the Display locations
+// field is a view onto their sum. Raising it hands the new locations to whichever
+// species currently has fewest, so the plot stays balanced; lowering it takes
+// them from whichever has most. Set × directly to control the mix.
+function distribute(palette,n){
+  if(!palette.length) return palette;
+  n=Math.max(0,Math.min(60,n|0));
+  let cur=palette.reduce((a,s)=>a+s.count,0), guard=0;
+  while(cur<n && guard++<300){ palette.reduce((b,x)=>x.count<b.count?x:b,palette[0]).count++; cur++; }
+  while(cur>n && guard++<300){
+    const s=palette.reduce((b,x)=>x.count>b.count?x:b,palette[0]);
+    if(s.count<=0) break;
+    s.count--; cur--;
+  }
+  return palette;
+}
+$("plotSize").oninput=()=>{ distribute(PALETTE,+$("plotSize").value||0); renderSpecies(); recalc(); };
+
+$("addSp").onclick=()=>{
+  const k=String.fromCharCode(65+PALETTE.length);
+  PALETTE.push({key:k,name:"New flower "+k,colour:"#6a8fb5",sprout:1,bloom:3,duration:4,waterEvery:2,count:1});
+  renderSpecies(); recalc();
+};
+["pots","target","fertCharges","rNorm","rHot","rCold","rFert"].forEach(id=>$(id).oninput=recalc);
+
+// Reopening the page restores the last saved setup, so the version number and
+// the settings survive a reload.
+try{
+  const s=localStorage.getItem("sb.setup");
+  if(s){ saved=JSON.parse(s); if(saved&&saved.f===SETUP_FORMAT){ savedCode=setupEncode(saved);
+    applySetup(saved.c);
+    const a=$("btnPlay"); a.style.display="inline-block"; a.href="prototype_core_loop.html#"+savedCode;
+  } else saved=null; }
+}catch(e){ saved=null; }
+
+renderSpecies(); recalc();
+</script>
+</body>
+</html>

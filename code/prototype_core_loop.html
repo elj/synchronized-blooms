@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Synchronized Blooms — Core Loop Prototype v0</title>
+<style>
+  :root {
+    --bg: #f4f1ea; --panel: #fffdf8; --ink: #2e2a24; --muted: #8a8175;
+    --line: #ddd5c7; --accent: #4a6b4a; --warn: #b5562e; --good: #3f7a3f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--ink);
+    font: 14px/1.45 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+  }
+  h1 { font-size: 18px; margin: 0 0 2px; font-weight: 600; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+  .panel { background: var(--panel); border: 1px solid var(--line);
+           border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+
+  /* header bar */
+  #hud { display: flex; gap: 18px; align-items: center; flex-wrap: wrap;
+         position: sticky; top: 0; z-index: 5; }
+  .stat { font-size: 12px; color: var(--muted); }
+  .stat b { display: block; font-size: 18px; color: var(--ink); font-weight: 600; }
+  button {
+    font: inherit; padding: 5px 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+  }
+  button:hover:not(:disabled) { background: #f0ece3; }
+  button:disabled { opacity: .35; cursor: default; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent);
+                   padding: 8px 16px; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #3d5a3d; }
+  button.mini { padding: 2px 7px; font-size: 12px; }
+
+  /* plants */
+  .grid { display: flex; flex-wrap: wrap; gap: 8px; }
+  .card { border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px;
+          background: #fff; width: 150px; font-size: 12px; }
+  .card.empty { color: var(--muted); display: flex; align-items: center;
+                justify-content: center; min-height: 92px; border-style: dashed; }
+  .card .nm { font-weight: 600; display: flex; align-items: center; gap: 5px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
+  .bar { height: 5px; background: #eae4d8; border-radius: 3px; margin: 5px 0; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .meta { color: var(--muted); font-size: 11px; }
+  .dry { color: var(--warn); font-weight: 600; }
+  .acts { display: flex; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
+  select { font: inherit; font-size: 11px; padding: 1px 3px; border-radius: 4px;
+           border: 1px solid var(--line); background: #fff; max-width: 100%; }
+
+  /* display plot */
+  #plot { display: grid; gap: 8px; }
+  /* 2px by default so the box geometry does not shift when a slot goes into
+     bloom and thickens to 4px (box-sizing is border-box, so nothing reflows). */
+  .slot { border: 2px solid var(--line); border-radius: 6px; padding: 7px 8px;
+          min-height: 96px; background: #fdfcf9; font-size: 12px; }
+  .slot .want { font-size: 10px; text-transform: uppercase; letter-spacing: .05em;
+                color: var(--muted); display: flex; align-items: center; gap: 4px; }
+  /* A slot in bloom takes its border and tint from the flower's own colour,
+     set inline in renderPlot — so the plot reads as the picture it is making. */
+  .slot.ok { border-width: 4px; }
+  .slot.bad { border-color: var(--warn); }
+
+  /* timeline */
+  table { border-collapse: collapse; font-size: 11px; width: 100%; }
+  td, th { padding: 1px 0; }
+  th.d { width: 15px; text-align: center; color: var(--muted); font-weight: 400; font-size: 10px; }
+  td.lbl { padding-right: 8px; white-space: nowrap; font-size: 11px; }
+  .cell { width: 15px; height: 13px; border-right: 1px solid #efe9dd; }
+  .cell.grow { background: #dfe8dc; }
+  .cell.bloom { background: var(--accent); }
+  .cell.past { opacity: .35; }
+  /* Today and the target day are different kinds of marker, so they get
+     different colours: today is a single blue-grey edge, the target day is a
+     framed column in warn red that reads over both pale and in-bloom cells. */
+  .today { box-shadow: inset 2px 0 0 #5b7c99; }
+  .cell.targetcol { box-shadow: inset 2px 0 0 var(--warn), inset -2px 0 0 var(--warn); }
+  .cell.today.targetcol { box-shadow: inset 2px 0 0 var(--warn), inset -2px 0 0 var(--warn); }
+  th.d.tgt { color: var(--warn); font-weight: 700; }
+  td.mark { height: 11px; text-align: center; font-size: 9px; line-height: 11px;
+            color: var(--warn); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; align-items: center;
+            margin-top: 7px; font-size: 11px; color: var(--muted); }
+  .legend i { display: inline-block; width: 15px; height: 11px; vertical-align: -1px;
+              margin-right: 4px; font-style: normal; }
+  .lg-grow { background: #dfe8dc; }
+  .lg-bloom { background: var(--accent); }
+  .lg-today { box-shadow: inset 2px 0 0 #5b7c99; background: #f3efe6; }
+  .lg-target { box-shadow: inset 2px 0 0 var(--warn), inset -2px 0 0 var(--warn);
+               background: #f3efe6; }
+
+  #log { max-height: 150px; overflow-y: auto; font-size: 11px;
+         color: var(--muted); font-family: ui-monospace, monospace; }
+  #log div { padding: 1px 0; }
+  .ver { font-family: ui-monospace, monospace; font-size: 12px; background: #eef2ec;
+         border: 1px solid #d6e0d4; border-radius: 5px; padding: 2px 7px;
+         display: inline-block; color: var(--ink); margin-right: 6px; }
+  .score { font-size: 13px; }
+  .score b { font-size: 26px; }
+</style>
+</head>
+<body>
+
+<h1>Synchronized Blooms — core loop prototype</h1>
+<div class="sub">
+  <span id="setupBadge"></span>
+  Newly planted seeds start <b>dry</b> and must be watered the day they go in.
+  Built-in challenges are defined in the <code>RULES</code> and <code>CHALLENGES</code> blocks in this file's source.
+</div>
+
+<div class="panel" id="hud">
+  <div class="stat">Day <b id="hDay">1</b></div>
+  <div class="stat">Target day <b id="hTarget">—</b></div>
+  <div class="stat">Fertilizer <b id="hFert">—</b></div>
+  <div class="stat">Clicks today <b id="hClicks">0</b></div>
+  <div class="stat">Decisions today <b id="hTodo">0</b></div>
+  <div class="stat">Waterings due <b id="hThirsty">0</b></div>
+  <div style="flex:1"></div>
+  <select id="selChallenge" title="Restart with a different challenge"></select>
+  <button class="primary" id="btnEnd">End day →</button>
+  <button id="btnWaterAll" title="Measures how much of the day is watering upkeep (§5)">Water all thirsty</button>
+  <button id="btnRestart">Restart</button>
+</div>
+
+<div id="scorePanel" class="panel" style="display:none"></div>
+
+<div class="cols">
+  <div>
+    <div class="panel">
+      <h2>Seed tray — plant into nursery</h2>
+      <div class="grid" id="seeds"></div>
+    </div>
+    <div class="panel">
+      <h2>Nursery <span id="potCount" style="text-transform:none;letter-spacing:0"></span></h2>
+      <div class="grid" id="nursery"></div>
+    </div>
+    <div class="panel" id="modPanel">
+      <h2>Hothouse / cold house</h2>
+      <div class="grid" id="hot"></div>
+      <div style="height:8px"></div>
+      <div class="grid" id="cold"></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="panel">
+      <h2>Display plot — the pattern</h2>
+      <div id="plot"></div>
+    </div>
+    <div class="panel">
+      <h2>Planning view — projected bloom windows</h2>
+      <div class="meta" style="margin-bottom:6px">
+        Projection assumes perfect watering, no fertilizer, current location.
+        Every bloom bar needs to cover the marked target column.
+      </div>
+      <div id="timeline"></div>
+    </div>
+    <div class="panel">
+      <h2>Log</h2>
+      <div id="log"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ===ENGINE START===  (everything between these markers is pure logic, no DOM)
+
+const RULES = {
+  // ---- growth rates by location: progress accrued per day ----
+  rate: { nursery: 1, display: 1, hot: 2, cold: 0.5 },
+  fertBonus: 1,           // extra progress on a day the plant is fertilized
+  unwateredRate: 0,       // pre-bloom progress on a day the plant is dry (§0.5 decelerate)
+  unwateredBloomCost: 2,  // bloom-days burned per dry day while blooming (§0.5 accelerate)
+
+  // ---- scoring (§0.9) ----
+  points: { correct: 10, wrongSpecies: -3, notBlooming: -3, empty: -5 },
+
+  // ---- species. daysToBloom is counted FROM sprouting, not from planting.
+  //      Totals: Ember 1+3=4d, Vesper 1+4=5d, Violet 2+4=6d.
+  //      daysToSprout doubles as POT OCCUPANCY — it is how long this seed blocks
+  //      the nursery before it can be moved out. With one pot that is the whole game.
+  //      bloomDuration is deliberately generous: it is the width of the window a
+  //      planting day has to land in, and with a single pot the planting days are
+  //      forced apart, so narrow windows make the pattern unsolvable outright.
+  //      These are setup 79e5, the same numbers the balance model opens with.
+  species: {
+    A: { name: "Ember Pink",  colour: "#c8546f", daysToSprout: 1, daysToBloom: 3, bloomDuration: 4, waterEvery: 2 },
+    B: { name: "Gold Vesper", colour: "#d9a323", daysToSprout: 1, daysToBloom: 4, bloomDuration: 3, waterEvery: 2 },
+    C: { name: "Slow Violet", colour: "#7a5ea8", daysToSprout: 1, daysToBloom: 6, bloomDuration: 7, waterEvery: 2 }
+  }
+};
+
+// POT MATH. A seed holds its pot from planting until it sprouts. Every species
+// here sprouts in a day, so the 6-slot pattern costs 6 pot-days and one pot can
+// start exactly one plant per day. The challenge length is set by the pipeline,
+// not by how slow the flowers are.
+//
+// ⚠ CHALLENGE 1 CANNOT BE WON WITHOUT FERTILIZER. Solved exhaustively: on one
+// pot the earliest reachable target is d10 with no charges, but d9 with two.
+// Six plants need six distinct planting days, and the latest any of them can go
+// in unaided is d5 — only five usable days. A charge buys a plant one more day
+// of lateness, which is what makes the sixth planting fit. At d9 with 2 charges
+// there are exactly 13 valid plans, so this is a tight puzzle with a real
+// forced insight rather than a walk.
+//
+// The plot stays 6 slots throughout. Progression is the same display grown in
+// fewer days, which keeps the pattern legible while the pipeline widens.
+const CHALLENGES = [
+  {
+    // ONE POT. A strictly serial pipeline: plant, wait for it to sprout, move it
+    // out, plant the next. Nothing can be parallelised, so the puzzle is purely
+    // the ORDER of the six plantings and where the two charges go.
+    label: "1 — One pot (9 days, 6 slots)",
+    targetDay: 9, nurseryPots: 1, hotSlots: 0, coldSlots: 0, fertilizer: 2,
+    seeds: { A: 3, B: 3, C: 3 },
+    pattern: ["A", "A", "B", "B", "C", "C"], plotColumns: 3
+  },
+  {
+    // Same six slots, one extra pot, and the hot/cold slots unlocked — the same
+    // display one day sooner. Tests whether a wider pipeline reads as progress
+    // when the plot itself has not changed. d8 rather than the d7 minimum:
+    // d7 has exactly ONE valid plan, which is a lock rather than a puzzle.
+    label: "2 — Two pots, hot/cold unlocked (8 days, 6 slots)",
+    targetDay: 8, nurseryPots: 2, hotSlots: 1, coldSlots: 1, fertilizer: 2,
+    seeds: { A: 3, B: 3, C: 3 },
+    pattern: ["A", "A", "B", "B", "C", "C"], plotColumns: 3
+  }
+];
+
+/* ======================================================= setup codec v1 ===
+   DUPLICATED VERBATIM in balance_model.html — keep the two copies identical. */
+const SETUP_FORMAT = 1;
+function setupEncode(o){
+  const bytes = new TextEncoder().encode(JSON.stringify(o));
+  let s = ""; for(const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+function setupDecode(str){
+  let s = String(str).replace(/-/g,"+").replace(/_/g,"/");
+  while(s.length % 4) s += "=";
+  const bin = atob(s), bytes = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+function setupFingerprint(content){
+  const s = JSON.stringify(content);
+  let h = 2166136261>>>0;
+  for(let i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h,16777619)>>>0; }
+  return h.toString(16).padStart(8,"0").slice(0,4);
+}
+
+/* A saved setup arrives either in the URL hash (from the balance model's
+   "Open in prototype" link) or from shared browser storage. The hash wins, so a
+   link always shows what it says it shows. Turning one into a playable challenge
+   is the only translation step: the balance model thinks in species and counts,
+   the prototype thinks in a pattern of display slots. */
+let LOADED_SETUP = null;
+function loadSetup(){
+  if (typeof location !== "undefined" && location.hash && location.hash.length > 1) {
+    try {
+      const s = setupDecode(location.hash.replace(/^#(setup=)?/, ""));
+      if (s && s.f === SETUP_FORMAT) return s;
+    } catch (e) { /* fall through to storage */ }
+  }
+  try {
+    const raw = localStorage.getItem("sb.setup");
+    if (raw) { const s = JSON.parse(raw); if (s && s.f === SETUP_FORMAT) return s; }
+  } catch (e) { /* no storage available */ }
+  return null;
+}
+function challengeFromSetup(setup){
+  const c = setup.c, species = {}, seeds = {}, pattern = [];
+  c.species.forEach(s => {
+    species[s.key] = { name:s.name, colour:s.colour, daysToSprout:s.sprout,
+                       daysToBloom:s.bloom, bloomDuration:s.duration, waterEvery:s.waterEvery };
+    seeds[s.key] = s.count + (c.spare || 0);
+    for (let i = 0; i < s.count; i++) pattern.push(s.key);
+  });
+  RULES.species = species;
+  RULES.rate = { nursery:c.rates.norm, display:c.rates.norm, hot:c.rates.hot, cold:c.rates.cold };
+  RULES.fertBonus = c.rates.fert;
+  return {
+    label: `Saved setup v${setup.v} · ${setup.id}`,
+    targetDay: c.targetDay, nurseryPots: c.pots,
+    hotSlots: c.hotSlots, coldSlots: c.coldSlots, fertilizer: c.fertilizer,
+    seeds, pattern, plotColumns: Math.min(4, Math.ceil(Math.sqrt(pattern.length)))
+  };
+}
+if (typeof window !== "undefined") {
+  LOADED_SETUP = loadSetup();
+  if (LOADED_SETUP) { try { CHALLENGES.unshift(challengeFromSetup(LOADED_SETUP)); } catch (e) { LOADED_SETUP = null; } }
+}
+
+const LOCS = ["nursery", "display", "hot", "cold"];
+
+function newGame(challenge = CHALLENGES[0]) {
+  const cfg = Object.assign({}, RULES, challenge);
+  return {
+    cfg, day: 1, fert: cfg.fertilizer, seeds: Object.assign({}, cfg.seeds),
+    plants: [], nextId: 1,
+    clicksToday: 0, clicksTotal: 0,
+    scored: null, log: []
+  };
+}
+
+function capacity(G, loc) {
+  if (loc === "nursery") return G.cfg.nurseryPots;
+  if (loc === "display") return G.cfg.pattern.length;
+  if (loc === "hot") return G.cfg.hotSlots;
+  return G.cfg.coldSlots;
+}
+function occupants(G, loc) { return G.plants.filter(p => p.loc === loc); }
+function freeSpace(G, loc) { return capacity(G, loc) - occupants(G, loc).length; }
+
+// A watering covers the plant for `waterEvery` days including the day it was applied.
+function isWatered(G, p) {
+  return (G.day - p.lastWater) < G.cfg.species[p.sp].waterEvery;
+}
+function daysUntilDry(G, p) {
+  return G.cfg.species[p.sp].waterEvery - (G.day - p.lastWater);
+}
+
+// Every successful player action is counted, so the clicks-per-day figure is
+// trustworthy whether the game is driven by the UI or by a headless script (§5).
+function act(G) { G.clicksToday++; G.clicksTotal++; return true; }
+
+function plantSeed(G, sp) {
+  if (G.seeds[sp] <= 0 || freeSpace(G, "nursery") <= 0) return false;
+  G.seeds[sp]--; act(G);
+  G.plants.push({
+    id: G.nextId++, sp, stage: "seed", loc: "nursery", slot: null,
+    // §0.3 (rev 21): planting does NOT water. A new seed starts dry and must be
+    // watered the same day or it makes no progress on its first day.
+    growth: 0, bloomLeft: 0, lastWater: -999, fertToday: false,
+    plantedOn: G.day, bloomStart: null, dryDays: 0
+  });
+  return true;
+}
+function water(G, p) { if (isWatered(G, p)) return false; p.lastWater = G.day; return act(G); }
+function fertilize(G, p) {
+  if (p.fertToday || G.fert <= 0) return false;
+  p.fertToday = true; G.fert--; return act(G);
+}
+function canMove(G, p) { return p.stage !== "seed"; }  // §0.3 sprouting gates movement
+function move(G, p, loc, slot = null) {
+  if (!canMove(G, p)) return false;
+  if (p.loc === loc && p.slot === slot) return false;
+  if (loc === "display") {
+    if (slot === null || G.plants.some(q => q !== p && q.loc === "display" && q.slot === slot)) return false;
+  } else if (freeSpace(G, loc) <= 0 && p.loc !== loc) return false;
+  p.loc = loc; p.slot = (loc === "display") ? slot : null;
+  return act(G);
+}
+
+// --- the day tick: all growth, bloom and decline resolve here (§0.1) ---
+function endDay(G) {
+  const cfg = G.cfg, notes = [];
+  if (G.day === cfg.targetDay) G.scored = score(G);
+
+  for (const p of G.plants) {
+    const sp = cfg.species[p.sp];
+    const wet = isWatered(G, p);
+    if (!wet) p.dryDays++;
+
+    if (p.stage === "blooming") {
+      p.bloomLeft -= wet ? 1 : cfg.unwateredBloomCost;
+      if (!wet) notes.push(`${sp.name} #${p.id} went dry in bloom — lost an extra bloom day`);
+      if (p.bloomLeft <= 0) { p.stage = "declining"; notes.push(`${sp.name} #${p.id} finished blooming`); }
+    } else if (p.stage === "seed" || p.stage === "sprouted") {
+      let rate = wet ? cfg.rate[p.loc] : cfg.unwateredRate;
+      if (p.fertToday) rate += cfg.fertBonus;
+      p.growth += rate;
+      if (p.stage === "seed" && p.growth >= sp.daysToSprout) {
+        p.growth -= sp.daysToSprout; p.stage = "sprouted";
+        notes.push(`${sp.name} #${p.id} sprouted — can be moved`);
+      }
+      if (p.stage === "sprouted" && p.growth >= sp.daysToBloom) {
+        p.stage = "blooming"; p.bloomLeft = sp.bloomDuration; p.bloomStart = G.day + 1;
+        notes.push(`${sp.name} #${p.id} came into bloom`);
+      }
+    }
+    p.fertToday = false;
+  }
+  G.day++; G.clicksToday = 0;
+  return notes;
+}
+
+function score(G) {
+  const cfg = G.cfg, rows = [];
+  let total = 0;
+  cfg.pattern.forEach((want, i) => {
+    const p = G.plants.find(q => q.loc === "display" && q.slot === i);
+    let pts, why;
+    if (!p) { pts = cfg.points.empty; why = "empty"; }
+    else if (p.sp !== want) { pts = cfg.points.wrongSpecies; why = `wrong species (${cfg.species[p.sp].name})`; }
+    else if (p.stage !== "blooming") { pts = cfg.points.notBlooming; why = `right plant, ${p.stage} — not in bloom`; }
+    else { pts = cfg.points.correct; why = "correct and blooming"; }
+    total += pts; rows.push({ slot: i, want, pts, why });
+  });
+  return { total, max: cfg.pattern.length * cfg.points.correct, rows };
+}
+
+// --- forward projection for the planning view: perfect watering, no fertilizer ---
+function project(G, p) {
+  const sp = G.cfg.species[p.sp], rate = G.cfg.rate[p.loc];
+  if (p.stage === "declining") return null;
+  if (p.stage === "blooming") return { bloomFrom: G.day, bloomTo: G.day + p.bloomLeft - 1, growFrom: G.day };
+  let d = G.day, g = p.growth, stage = p.stage;
+  while (stage !== "blooming" && d < G.day + 200) {
+    g += rate;
+    if (stage === "seed" && g >= sp.daysToSprout) { g -= sp.daysToSprout; stage = "sprouted"; }
+    if (stage === "sprouted" && g >= sp.daysToBloom) stage = "blooming";
+    d++;
+  }
+  return { growFrom: G.day, bloomFrom: d, bloomTo: d + sp.bloomDuration - 1 };
+}
+
+// If planted today into the nursery, when would this species bloom?
+function projectSeed(G, spKey) {
+  const sp = G.cfg.species[spKey], r = G.cfg.rate.nursery;
+  const days = Math.ceil(sp.daysToSprout / r) + Math.ceil(sp.daysToBloom / r);
+  const from = G.day + days;
+  return { from, to: from + sp.bloomDuration - 1 };
+}
+
+// §0.8 instrumentation — "no dead days".
+//
+// WATERING DOES NOT COUNT AS SOMETHING TO DO. A day whose only available action
+// is watering is a dead day: the player is performing upkeep, not making a
+// decision. `live` counts only decisions — plantings, moves and fertilizings —
+// and only USEFUL ones:
+//   * a planting counts only if the pattern still NEEDS one of that species AND
+//     the seed could still bloom by the target day. Planting a seventh Violet
+//     into a pattern with two Violet slots is not a decision, it's a waste.
+//   * a move counts only if there is a display slot the plant actually belongs in.
+//   * a fertilizing counts only if some plant is genuinely BEHIND — projected to
+//     bloom after the target day. Feeding a plant already on schedule is waste.
+function pendingActions(G) {
+  const alive = G.plants.filter(p => p.stage !== "declining");
+  const thirsty = alive.filter(p => !isWatered(G, p)).length;
+
+  const toPlace = alive.filter(p => {
+    if (p.stage === "seed") return false;
+    return G.cfg.pattern.some((want, i) =>
+      want === p.sp && !(p.loc === "display" && p.slot === i) &&
+      !G.plants.some(q => q !== p && q.loc === "display" && q.slot === i));
+  }).length;
+
+  const canPlant = (freeSpace(G, "nursery") > 0 && Object.keys(G.seeds).some(k => {
+    const sp = G.cfg.species[k];
+    const needed = G.cfg.pattern.filter(w => w === k).length;
+    const have = alive.filter(p => p.sp === k).length;
+    return G.seeds[k] > 0 && have < needed &&
+           G.day + sp.daysToSprout + sp.daysToBloom <= G.cfg.targetDay;
+  })) ? 1 : 0;
+
+  const canFeed = (G.fert > 0 && alive.some(p => {
+    if (p.fertToday || p.stage === "blooming") return false;
+    const pr = project(G, p);
+    return pr && pr.bloomFrom > G.cfg.targetDay;   // only useful if the plant is late
+  })) ? 1 : 0;
+
+  const live = toPlace + canPlant + canFeed;
+  return { thirsty, toPlace, canPlant, canFeed, live, total: live + thirsty };
+}
+// ===ENGINE END===
+
+/* ---------------------------------------------------------------- UI ---- */
+if (typeof document !== "undefined") {
+(function () {
+  let G = newGame();
+  const $ = id => document.getElementById(id);
+  const S = k => G.cfg.species[k];
+
+  function click(fn) { fn(); render(); }
+  function log(lines) { lines.forEach(l => G.log.unshift(`d${G.day - 1}  ${l}`)); }
+
+  // Species colours can be anything a saved setup carries, so parse defensively
+  // and fall back to no tint rather than emitting an invalid colour.
+  function tint(hex, alpha) {
+    const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return "transparent";
+    let h = m[1];
+    if (h.length === 3) h = h.split("").map(c => c + c).join("");
+    const n = parseInt(h, 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+
+  function stageLabel(p) {
+    if (p.stage === "seed") return "seed";
+    if (p.stage === "sprouted") return "growing";
+    if (p.stage === "blooming") return `IN BLOOM · ${p.bloomLeft}d left`;
+    return "declining";
+  }
+  function progressPct(p) {
+    const sp = S(p.sp);
+    if (p.stage === "seed") return 100 * p.growth / sp.daysToSprout;
+    if (p.stage === "sprouted") return 100 * p.growth / sp.daysToBloom;
+    return 100;
+  }
+
+  function plantCard(p) {
+    const sp = S(p.sp), wet = isWatered(G, p), left = daysUntilDry(G, p);
+    const d = document.createElement("div");
+    d.className = "card";
+    const pr = project(G, p);
+    d.innerHTML = `
+      <div class="nm"><span class="dot" style="background:${sp.colour}"></span>${sp.name} <span class="meta">#${p.id}</span></div>
+      <div class="meta">${stageLabel(p)}</div>
+      <div class="bar"><i style="width:${progressPct(p).toFixed(0)}%"></i></div>
+      <div class="${wet ? "meta" : "dry"}">${wet ? `watered · dry in ${left}d` : "THIRSTY"}</div>
+      <div class="meta">${pr && p.stage !== "blooming" ? `blooms d${pr.bloomFrom}–${pr.bloomTo}` : "&nbsp;"}</div>`;
+    const acts = document.createElement("div");
+    acts.className = "acts";
+
+    const bw = document.createElement("button");
+    bw.className = "mini"; bw.textContent = "Water"; bw.disabled = wet;
+    bw.onclick = () => click(() => water(G, p));
+    acts.appendChild(bw);
+
+    const bf = document.createElement("button");
+    bf.className = "mini"; bf.textContent = p.fertToday ? "Fed ✓" : "Feed";
+    bf.disabled = p.fertToday || G.fert <= 0 || p.stage === "blooming" || p.stage === "declining";
+    bf.onclick = () => click(() => fertilize(G, p));
+    acts.appendChild(bf);
+    d.appendChild(acts);
+
+    if (canMove(G, p)) {
+      const sel = document.createElement("select");
+      sel.innerHTML = `<option value="">move to…</option>` +
+        LOCS.filter(l => l !== "display").map(l =>
+          `<option value="${l}" ${p.loc === l ? "disabled" : ""} ${freeSpace(G, l) <= 0 && p.loc !== l ? "disabled" : ""}>${
+            { nursery: "Nursery", hot: "Hothouse", cold: "Cold house" }[l]} (${freeSpace(G, l)} free)</option>`).join("") +
+        G.cfg.pattern.map((w, i) => {
+          const taken = G.plants.some(q => q !== p && q.loc === "display" && q.slot === i);
+          return `<option value="d${i}" ${taken || (p.loc === "display" && p.slot === i) ? "disabled" : ""}>Display slot ${i + 1} — wants ${S(w).name}</option>`;
+        }).join("");
+      sel.onchange = () => {
+        const v = sel.value; if (!v) return;
+        click(() => v[0] === "d" && v.length > 1 && !isNaN(v.slice(1))
+          ? move(G, p, "display", +v.slice(1)) : move(G, p, v));
+      };
+      d.appendChild(sel);
+    } else {
+      d.insertAdjacentHTML("beforeend", `<div class="meta">not movable until sprouted</div>`);
+    }
+    return d;
+  }
+
+  function renderLoc(el, loc) {
+    el.innerHTML = "";
+    const ps = occupants(G, loc);
+    ps.forEach(p => el.appendChild(plantCard(p)));
+    for (let i = 0; i < freeSpace(G, loc); i++) {
+      const e = document.createElement("div");
+      e.className = "card empty";
+      e.textContent = { nursery: "empty pot", hot: "hothouse slot", cold: "cold house slot" }[loc];
+      el.appendChild(e);
+    }
+    if (capacity(G, loc) === 0) el.innerHTML = `<div class="meta">locked (0 slots)</div>`;
+  }
+
+  function renderSeeds() {
+    const el = $("seeds"); el.innerHTML = "";
+    for (const k in G.cfg.species) {
+      const sp = S(k), pj = projectSeed(G, k);
+      const d = document.createElement("div");
+      d.className = "card";
+      d.innerHTML = `
+        <div class="nm"><span class="dot" style="background:${sp.colour}"></span>${sp.name}</div>
+        <div class="meta">${sp.daysToSprout}d sprout · ${sp.daysToBloom}d bloom · lasts ${sp.bloomDuration}d</div>
+        <div class="meta">water every ${sp.waterEvery}d</div>
+        <div class="meta" style="margin-top:4px">plant now → blooms
+          <b style="color:${pj.from <= G.cfg.targetDay && pj.to >= G.cfg.targetDay ? "var(--good)" : "var(--warn)"}">d${pj.from}–${pj.to}</b></div>`;
+      const b = document.createElement("button");
+      b.className = "mini"; b.style.marginTop = "5px";
+      b.textContent = `Plant (${G.seeds[k]} left)`;
+      b.disabled = G.seeds[k] <= 0 || freeSpace(G, "nursery") <= 0 || G.scored;
+      b.onclick = () => click(() => plantSeed(G, k));
+      d.appendChild(b);
+      el.appendChild(d);
+    }
+  }
+
+  function renderPlot() {
+    const el = $("plot");
+    el.style.gridTemplateColumns = `repeat(${G.cfg.plotColumns}, 1fr)`;
+    el.innerHTML = "";
+    G.cfg.pattern.forEach((want, i) => {
+      const p = G.plants.find(q => q.loc === "display" && q.slot === i);
+      const w = S(want);
+      const d = document.createElement("div");
+      const inBloom = p && p.sp === want && p.stage === "blooming";
+      let cls = "slot";
+      if (p) cls += inBloom ? " ok"
+                  : (p.sp !== want || p.stage === "declining") ? " bad" : "";
+      d.className = cls;
+      if (inBloom) {
+        d.style.borderColor = S(p.sp).colour;
+        d.style.background  = tint(S(p.sp).colour, 0.18);
+      }
+      d.innerHTML = `<div class="want"><span class="dot" style="background:${w.colour}"></span>slot ${i + 1} · wants ${w.name}</div>`;
+      if (p) d.appendChild(plantCard(p));
+      else d.insertAdjacentHTML("beforeend", `<div class="meta" style="margin-top:20px">— empty —</div>`);
+      el.appendChild(d);
+    });
+  }
+
+  function renderTimeline() {
+    const last = Math.max(G.cfg.targetDay + 4, G.day + 4);
+    // A caret above the target column, so it is findable without reading numbers.
+    let h = `<table><tr><td class="lbl"></td>`;
+    for (let d = 1; d <= last; d++) h += `<td class="mark">${d === G.cfg.targetDay ? "▼" : ""}</td>`;
+    h += `</tr><tr><td class="lbl"></td>`;
+    for (let d = 1; d <= last; d++)
+      h += `<th class="d${d === G.cfg.targetDay ? " tgt" : ""}">${d % 2 || d === G.cfg.targetDay ? d : ""}</th>`;
+    h += `</tr>`;
+    if (!G.plants.length) h += `<tr><td class="lbl meta" colspan="99">nothing planted yet</td></tr>`;
+    G.plants.forEach(p => {
+      const sp = S(p.sp), pr = project(G, p);
+      h += `<tr><td class="lbl"><span class="dot" style="background:${sp.colour}"></span> ${sp.name} #${p.id}</td>`;
+      for (let d = 1; d <= last; d++) {
+        let c = "cell";
+        if (pr) {
+          if (d >= pr.bloomFrom && d <= pr.bloomTo) c += " bloom";
+          else if (d >= p.plantedOn && d < pr.bloomFrom) c += " grow";
+        } else if (d >= p.plantedOn) c += " grow";
+        if (d < G.day) c += " past";
+        if (d === G.day) c += " today";
+        // Applied to every cell in the column, in-bloom ones included — the old
+        // rule skipped bloom cells, which is where the marker was needed most.
+        if (d === G.cfg.targetDay) c += " targetcol";
+        h += `<td class="${c}"></td>`;
+      }
+      h += `</tr>`;
+    });
+    $("timeline").innerHTML = h + `</table>
+      <div class="legend">
+        <span><i class="lg-grow"></i>growing</span>
+        <span><i class="lg-bloom"></i>in bloom</span>
+        <span><i class="lg-today"></i>today (d${G.day})</span>
+        <span><i class="lg-target"></i>target day (d${G.cfg.targetDay})</span>
+      </div>`;
+  }
+
+  function renderScore() {
+    const el = $("scorePanel");
+    if (!G.scored) { el.style.display = "none"; return; }
+    el.style.display = "block";
+    const s = G.scored;
+    el.innerHTML = `<div class="score"><b>${s.total}</b> / ${s.max} on day ${G.cfg.targetDay}</div>` +
+      s.rows.map(r => `<div class="meta">slot ${r.slot + 1} — wanted ${S(r.want).name}: ${r.why} <b>${r.pts > 0 ? "+" : ""}${r.pts}</b></div>`).join("") +
+      `<div class="meta" style="margin-top:6px">${G.clicksTotal} total clicks across ${G.cfg.targetDay} days
+       (${(G.clicksTotal / G.cfg.targetDay).toFixed(1)}/day).</div>`;
+  }
+
+  function render() {
+    const todo = pendingActions(G);
+    $("hDay").textContent = G.day;
+    $("hTarget").textContent = G.cfg.targetDay;
+    $("hFert").textContent = G.fert;
+    $("hClicks").textContent = G.clicksToday;
+    $("hTodo").textContent = todo.live;
+    $("hThirsty").textContent = todo.thirsty;
+    $("potCount").textContent = `— ${freeSpace(G, "nursery")} of ${G.cfg.nurseryPots} pots free`;
+    $("btnEnd").textContent = G.day === G.cfg.targetDay ? "End day — SCORE →" : "End day →";
+    $("btnEnd").disabled = !!G.scored;
+    renderSeeds();
+    renderLoc($("nursery"), "nursery");
+    renderLoc($("hot"), "hot");
+    renderLoc($("cold"), "cold");
+    renderPlot();
+    renderTimeline();
+    renderScore();
+    $("log").innerHTML = G.log.slice(0, 60).map(l => `<div>${l}</div>`).join("");
+  }
+
+  $("btnEnd").onclick = () => { const n = endDay(G); log(n.length ? n : ["(nothing changed)"]); render(); };
+  $("btnWaterAll").onclick = () => {
+    let n = 0;
+    G.plants.forEach(p => { if (water(G, p)) n++; });
+    if (n) G.log.unshift(`d${G.day}  watered ${n} plants (${n} clicks)`);
+    render();
+  };
+  $("setupBadge").innerHTML = LOADED_SETUP
+    ? `<span class="ver">setup v${LOADED_SETUP.v} · ${LOADED_SETUP.id}</span>saved ${LOADED_SETUP.at} in the balance model.`
+    : `<span class="ver">no saved setup</span>Running the built-in challenges — save one in the balance model to play it here.`;
+
+  const sel = $("selChallenge");
+  sel.innerHTML = CHALLENGES.map((c, i) => `<option value="${i}">${c.label}</option>`).join("");
+  const restart = () => { G = newGame(CHALLENGES[+sel.value]); render(); };
+  sel.onchange = restart;
+  $("btnRestart").onclick = restart;
+  render();
+})();
+}
+
+if (typeof module !== "undefined") module.exports = { RULES, CHALLENGES, newGame, plantSeed, water, fertilize, move, endDay, score, project, projectSeed, freeSpace, isWatered, pendingActions, occupants, capacity };
+</script>
+</body>
+</html>
