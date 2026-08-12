@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Synchronized Blooms</title>
+<style>
+  :root{--bg:#f4f1ea;--panel:#fffdf8;--ink:#2e2a24;--muted:#8a8175;
+        --line:#ddd5c7;--accent:#4a6b4a;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:40px 20px;background:var(--bg);color:var(--ink);
+       font:15px/1.5 ui-sans-serif,-apple-system,"Segoe UI",system-ui,sans-serif;
+       display:flex;justify-content:center}
+  main{max-width:640px;width:100%}
+  h1{font-size:22px;margin:0 0 4px;font-weight:600}
+  .sub{color:var(--muted);font-size:13px;margin-bottom:26px}
+  a.card{display:block;background:var(--panel);border:1px solid var(--line);
+         border-radius:8px;padding:16px 18px;margin-bottom:12px;
+         text-decoration:none;color:inherit}
+  a.card:hover{border-color:var(--accent);background:#fbfaf5}
+  a.card b{display:block;font-size:16px;margin-bottom:3px}
+  a.card span{color:var(--muted);font-size:13px}
+  footer{color:var(--muted);font-size:12px;margin-top:26px}
+  footer a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Synchronized Blooms</h1>
+  <div class="sub">
+    Prototypes for a game about growing different flowers so they all bloom on the same day.
+  </div>
+
+  <a class="card" href="code/balance_model.html">
+    <b>Balance model</b>
+    <span>Arithmetic, not a game. Change the species and challenge numbers and see
+    what stays solvable. Saves setups the prototype can load.</span>
+  </a>
+
+  <a class="card" href="code/prototype_core_loop.html">
+    <b>Core loop prototype</b>
+    <span>Playable. Plant, water, move plants into the display, end the day,
+    and score the pattern on the target day.</span>
+  </a>
+
+  <footer>
+    Design notes live in <a href="https://github.com/elj/synchronized-blooms/blob/main/design_doc.md">design_doc.md</a>.
+  </footer>
+</main>
+</body>
+</html>
